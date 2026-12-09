@@ -4,7 +4,7 @@ Combine four textures into a single 2×2 texture atlas, right in the browser. Pi
 
 ![Screenshot of the Texture Atlas Generator showing four texture slots, tile size settings and a live atlas preview](screenshot.png)
 
-**Live demo:** https://YOUR-USERNAME.github.io/YOUR-REPO/
+**Live demo:** https://lwinterdev.github.io/textureatlasgenerator/
 
 ## Features
 
