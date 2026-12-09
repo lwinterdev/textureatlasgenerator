@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Texture Atlas Generator</title>
+<style>
+  /* Layout: controls and four texture slots on the left, live atlas preview on the right.
+     Collapses to one column on narrow screens. */
+  :root {
+    --bg: #eceff2;
+    --surface: #ffffff;
+    --surface-2: #f4f6f8;
+    --ink: #1a2027;
+    --ink-soft: #5b6672;
+    --line: #d3d9df;
+    --accent: #1f5fd0;
+    --accent-ink: #ffffff;
+    --warn: #9a5b00;
+    --bad: #b3261e;
+    --chk-a: #ffffff;
+    --chk-b: #dfe4e9;
+    --guide: rgba(31, 95, 208, 0.75);
+    --font-ui: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --font-num: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12161a; --surface: #1b2027; --surface-2: #232932; --ink: #e7ebef; --ink-soft: #9aa5b1;
+      --line: #323a45; --accent: #6b9bff; --accent-ink: #0d1626; --warn: #e0a64a; --bad: #ff8d84;
+      --chk-a: #2a313a; --chk-b: #20262d; --guide: rgba(107, 155, 255, 0.8);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #12161a; --surface: #1b2027; --surface-2: #232932; --ink: #e7ebef; --ink-soft: #9aa5b1;
+    --line: #323a45; --accent: #6b9bff; --accent-ink: #0d1626; --warn: #e0a64a; --bad: #ff8d84;
+    --chk-a: #2a313a; --chk-b: #20262d; --guide: rgba(107, 155, 255, 0.8);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.5 var(--font-ui);
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 28px 40px;
+  }
+  .app { max-width: 1080px; margin: 0 auto; display: grid; gap: 24px; }
+
+  header h1 { margin: 0; font-size: 1.5rem; letter-spacing: -0.01em; text-wrap: balance; }
+  header p { margin: 4px 0 0; color: var(--ink-soft); max-width: 60ch; }
+
+  .layout { display: grid; gap: 24px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+  @media (min-width: 820px) { .layout { grid-template-columns: minmax(0, 380px) minmax(0, 1fr); } }
+
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; display: grid; gap: 16px; min-width: 0; }
+  .panel h2 { margin: 0; font-size: 0.78rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-soft); font-weight: 600; }
+  .stack { display: grid; gap: 24px; min-width: 0; }
+
+  /* Texture slots mirror the atlas layout */
+  .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .slot {
+    position: relative; display: grid; grid-template-rows: 1fr auto; gap: 6px;
+    min-width: 0; padding: 8px; border: 1.5px dashed var(--line); border-radius: 8px;
+    background: var(--surface-2); cursor: pointer;
+  }
+  .slot:hover { border-color: var(--accent); }
+  .slot:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .slot.drag { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface-2)); }
+  .slot input { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+  .thumb {
+    aspect-ratio: 1; max-width: 100%; border-radius: 4px; overflow: hidden; display: grid; place-items: center;
+    background-image: conic-gradient(var(--chk-a) 25%, var(--chk-b) 0 50%, var(--chk-a) 0 75%, var(--chk-b) 0);
+    background-size: 12px 12px; color: var(--ink-soft); font-size: 0.8rem; text-align: center; padding: 6px;
+  }
+  .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .meta { min-width: 0; display: grid; gap: 1px; }
+  .pos { font-size: 0.72rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft); font-weight: 600; }
+  .fname { font-size: 0.82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dims { font: 0.74rem var(--font-num); color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .tag { color: var(--warn); }
+  .clear {
+    position: absolute; top: 12px; right: 12px; width: 26px; height: 26px; border-radius: 50%;
+    border: 0; background: color-mix(in srgb, var(--ink) 78%, transparent); color: var(--bg);
+    font-size: 16px; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0;
+  }
+  .clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .clear[hidden] { display: none; }
+
+  /* Settings */
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  label.field { display: grid; gap: 4px; font-size: 0.85rem; color: var(--ink-soft); min-width: 0; }
+  input[type="number"], input[type="text"] {
+    width: 100%; min-width: 0; font: 1rem var(--font-num); color: var(--ink); background: var(--surface-2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font-variant-numeric: tabular-nums;
+  }
+  input[type="number"]:focus-visible, input[type="text"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  input[aria-invalid="true"] { border-color: var(--bad); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip {
+    font: 0.8rem var(--font-num); color: var(--ink); background: var(--surface-2); border: 1px solid var(--line);
+    border-radius: 999px; padding: 4px 11px; cursor: pointer;
+  }
+  .chip:hover { border-color: var(--accent); }
+  .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .chip:focus-visible, .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .hint { margin: 0; font-size: 0.82rem; color: var(--ink-soft); }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .btn {
+    font: 600 0.92rem var(--font-ui); border-radius: 6px; padding: 9px 16px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  /* Preview */
+  .preview-head { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: baseline; }
+  .status { font: 0.85rem var(--font-num); color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .status.error { color: var(--bad); font-family: var(--font-ui); }
+  .toggle { display: inline-flex; gap: 6px; align-items: center; font-size: 0.85rem; color: var(--ink-soft); cursor: pointer; }
+  .stage {
+    position: relative; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; line-height: 0;
+    background-image: conic-gradient(var(--chk-a) 25%, var(--chk-b) 0 50%, var(--chk-a) 0 75%, var(--chk-b) 0);
+    background-size: 16px 16px; max-width: 100%;
+  }
+  .stage canvas { display: block; width: 100%; height: auto; max-width: 100%; }
+  .stage canvas.crisp { image-rendering: pixelated; }
+  .guides { position: absolute; inset: 0; pointer-events: none; }
+  .guides::before, .guides::after { content: ""; position: absolute; background: var(--guide); }
+  .guides::before { left: 50%; top: 0; bottom: 0; width: 1px; }
+  .guides::after { top: 50%; left: 0; right: 0; height: 1px; }
+  .stage.noguides .guides { display: none; }
+  .empty { padding: 40px 16px; text-align: center; color: var(--ink-soft); line-height: 1.5; }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .slot, .chip { transition: border-color 0.12s, background-color 0.12s; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>Texture Atlas Generator</h1>
+    <p>Combine four textures into one 2×2 atlas. Every image is resized to the tile size and placed left to right, top to bottom. Nothing is uploaded; it all runs in your browser.</p>
+  </header>
+
+  <div class="layout">
+    <div class="stack">
+      <section class="panel" aria-labelledby="h-tex">
+        <h2 id="h-tex">Textures</h2>
+        <div class="slots" id="slots"></div>
+        <p class="hint">Click a slot or drop an image on it. Dropping several images fills the slots in order. The starting images are samples.</p>
+        <div class="actions"><button type="button" class="btn" id="clearAll">Clear all</button></div>
+      </section>
+
+      <section class="panel" aria-labelledby="h-set">
+        <h2 id="h-set">Tile size</h2>
+        <div class="fields">
+          <label class="field">Width (px)<input type="number" id="tw" inputmode="numeric" min="1" max="4096" step="1" value="64"></label>
+          <label class="field">Height (px)<input type="number" id="th" inputmode="numeric" min="1" max="4096" step="1" value="64"></label>
+        </div>
+        <div class="chips" id="chips" role="group" aria-label="Square tile size presets"></div>
+        <label class="field">File name<input type="text" id="fname" value="atlas.png" spellcheck="false" autocomplete="off"></label>
+        <p class="hint">Tiles up to 4096 px, so the atlas is at most 8192 × 8192.</p>
+        <div class="actions"><button type="button" class="btn primary" id="download" disabled>Download PNG</button></div>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="h-prev">
+      <div class="preview-head">
+        <h2 id="h-prev">Atlas preview</h2>
+        <label class="toggle"><input type="checkbox" id="guides" checked> Show cell guides</label>
+      </div>
+      <div class="stage" id="stage"><canvas id="canvas" width="128" height="128" aria-label="Atlas preview"></canvas><div class="guides" aria-hidden="true"></div></div>
+      <div class="status" id="status" role="status" aria-live="polite"></div>
+    </section>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var MAX_TILE = 4096;
+  var COLS = 2, ROWS = 2, COUNT = COLS * ROWS;
+  var POSITIONS = ['Top left', 'Top right', 'Bottom left', 'Bottom right'];
+  var PRESETS = [64, 128, 256, 512, 1024, 2048];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var slotsEl = $('slots'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+  var twEl = $('tw'), thEl = $('th'), fnameEl = $('fname');
+  var statusEl = $('status'), stage = $('stage'), dlBtn = $('download');
+  var slots = new Array(COUNT).fill(null);
+  var slotEls = [];
+  var pending = false;
+
+  /* ---------- sample textures so the first view is a working atlas ---------- */
+  function makeSample(name, size, c1, c2, cell) {
+    var c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    var g = c.getContext('2d');
+    for (var y = 0; y < size; y += cell) {
+      for (var x = 0; x < size; x += cell) {
+        g.fillStyle = (((x / cell) + (y / cell)) % 2 === 0) ? c1 : c2;
+        g.fillRect(x, y, cell, cell);
+      }
+    }
+    return createImageBitmap(c).then(function (bmp) {
+      return { name: name, bmp: bmp, w: size, h: size, url: c.toDataURL('image/png'), sample: true };
+    });
+  }
+
+  /* ---------- slots ---------- */
+  function buildSlots() {
+    POSITIONS.forEach(function (pos, i) {
+      var label = document.createElement('label');
+      label.className = 'slot';
+      label.innerHTML =
+        '<div class="thumb"></div>' +
+        '<div class="meta"><span class="pos"></span><span class="fname"></span><span class="dims"></span></div>' +
+        '<input type="file" accept="image/*" aria-label="Choose texture for ' + pos.toLowerCase() + '">' +
+        '<button type="button" class="clear" aria-label="Remove ' + pos.toLowerCase() + ' texture" hidden>&times;</button>';
+      label.querySelector('.pos').textContent = pos;
+      var input = label.querySelector('input');
+      input.addEventListener('change', function () {
+        if (input.files && input.files.length) { setFiles(i, Array.prototype.slice.call(input.files)); }
+        input.value = '';
+      });
+      label.querySelector('.clear').addEventListener('click', function (e) {
+        e.preventDefault(); e.stopPropagation();
+        slots[i] = null; renderSlot(i); schedule();
+      });
+      ['dragenter', 'dragover'].forEach(function (ev) {
+        label.addEventListener(ev, function (e) { e.preventDefault(); label.classList.add('drag'); });
+      });
+      ['dragleave', 'drop'].forEach(function (ev) {
+        label.addEventListener(ev, function () { label.classList.remove('drag'); });
+      });
+      label.addEventListener('drop', function (e) {
+        e.preventDefault();
+        var files = Array.prototype.slice.call((e.dataTransfer && e.dataTransfer.files) || []);
+        if (files.length) { setFiles(i, files); }
+      });
+      slotsEl.appendChild(label);
+      slotEls.push(label);
+      renderSlot(i);
+    });
+  }
+
+  function renderSlot(i) {
+    var el = slotEls[i], s = slots[i];
+    var thumb = el.querySelector('.thumb'), fname = el.querySelector('.fname'), dims = el.querySelector('.dims');
+    var clear = el.querySelector('.clear');
+    thumb.textContent = '';
+    if (!s) {
+      thumb.textContent = 'Add image';
+      fname.textContent = 'Empty';
+      dims.textContent = '';
+      clear.hidden = true;
+      return;
+    }
+    var img = document.createElement('img');
+    img.src = s.url; img.alt = '';
+    thumb.appendChild(img);
+    fname.textContent = s.name; fname.title = s.name;
+    clear.hidden = false;
+    updateDims(i);
+  }
+
+  function updateDims(i) {
+    var s = slots[i]; if (!s) { return; }
+    var tw = parseSize(twEl.value), th = parseSize(thEl.value);
+    var dims = slotEls[i].querySelector('.dims');
+    var text = s.w + '×' + s.h;
+    if (tw && th) {
+      text += ' → ' + tw + '×' + th;
+      var stretched = Math.abs(s.w / s.h - tw / th) > 0.01;
+      dims.textContent = text;
+      if (stretched) {
+        var t = document.createElement('span'); t.className = 'tag'; t.textContent = ' stretched';
+        dims.appendChild(t);
+      } else if (s.sample) {
+        var t2 = document.createElement('span'); t2.className = 'tag'; t2.textContent = ' sample';
+        dims.appendChild(t2);
+      }
+      return;
+    }
+    dims.textContent = text;
+  }
+
+  function setFiles(start, files) {
+    var i = start, queue = files.filter(function (f) { return f.type.indexOf('image/') === 0; });
+    if (!queue.length) { setStatus('That file is not an image.', true); return; }
+    var jobs = [];
+    queue.forEach(function (file, n) {
+      var target = n === 0 ? start : nextEmpty(start, n);
+      if (target < 0 || target >= COUNT) { return; }
+      jobs.push(loadInto(target, file));
+    });
+    Promise.all(jobs).then(schedule);
+  }
+
+  // For multi-file drops: first file goes to the chosen slot, the rest to the following slots.
+  function nextEmpty(start, n) { return start + n; }
+
+  function loadInto(index, file) {
+    return createImageBitmap(file).then(function (bmp) {
+      slots[index] = { name: file.name, bmp: bmp, w: bmp.width, h: bmp.height, url: URL.createObjectURL(file), sample: false };
+      renderSlot(index);
+    }).catch(function () {
+      setStatus('Could not read "' + file.name + '". Try a PNG, JPG, WebP, BMP or GIF.', true);
+    });
+  }
+
+  /* ---------- settings ---------- */
+  function parseSize(v) {
+    var n = Number(v);
+    return (Number.isInteger(n) && n >= 1 && n <= MAX_TILE) ? n : 0;
+  }
+
+  function buildChips() {
+    var wrap = $('chips');
+    PRESETS.forEach(function (p) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'chip'; b.textContent = p; b.dataset.size = p;
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', function () { twEl.value = p; thEl.value = p; schedule(); });
+      wrap.appendChild(b);
+    });
+  }
+
+  function syncChips(tw, th) {
+    Array.prototype.forEach.call($('chips').children, function (b) {
+      b.setAttribute('aria-pressed', String(tw === th && Number(b.dataset.size) === tw));
+    });
+  }
+
+  /* ---------- rendering ---------- */
+  function schedule() {
+    if (pending) { return; }
+    pending = true;
+    requestAnimationFrame(function () { pending = false; render(); });
+  }
+
+  function setStatus(msg, isError) {
+    statusEl.textContent = msg;
+    statusEl.classList.toggle('error', !!isError);
+  }
+
+  function render() {
+    var tw = parseSize(twEl.value), th = parseSize(thEl.value);
+    twEl.setAttribute('aria-invalid', String(!tw));
+    thEl.setAttribute('aria-invalid', String(!th));
+    syncChips(tw, th);
+    for (var k = 0; k < COUNT; k++) { updateDims(k); }
+
+    var loaded = slots.filter(Boolean).length;
+    if (!tw || !th) {
+      dlBtn.disabled = true;
+      setStatus('Enter a whole number from 1 to ' + MAX_TILE + ' for tile width and height.', true);
+      return;
+    }
+
+    canvas.width = tw * COLS;
+    canvas.height = th * ROWS;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    slots.forEach(function (s, i) {
+      if (!s) { return; }
+      ctx.drawImage(s.bmp, (i % COLS) * tw, Math.floor(i / COLS) * th, tw, th);
+    });
+    updateCrisp();
+
+    var ready = loaded === COUNT;
+    dlBtn.disabled = !ready;
+    var size = canvas.width + ' × ' + canvas.height + ' px';
+    setStatus(ready
+      ? 'Atlas ' + size + ' · 4 of 4 textures'
+      : 'Atlas ' + size + ' · ' + loaded + ' of 4 textures. Add ' + (COUNT - loaded) + ' more to download.');
+  }
+
+  // Keep textures sharp when the preview is scaled up, smooth when it is scaled down.
+  function updateCrisp() {
+    var shown = canvas.getBoundingClientRect().width;
+    canvas.classList.toggle('crisp', shown > canvas.width);
+  }
+
+  /* ---------- download ---------- */
+  function cleanName(raw) {
+    var n = (raw || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim();
+    if (!n) { n = 'atlas'; }
+    return /\.png$/i.test(n) ? n : n + '.png';
+  }
+
+  dlBtn.addEventListener('click', function () {
+    canvas.toBlob(function (blob) {
+      if (!blob) { setStatus('The browser could not create the PNG. Try a smaller tile size.', true); return; }
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = cleanName(fnameEl.value);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 2000);
+    }, 'image/png');
+  });
+
+  $('clearAll').addEventListener('click', function () {
+    slots = new Array(COUNT).fill(null);
+    for (var i = 0; i < COUNT; i++) { renderSlot(i); }
+    schedule();
+  });
+
+  $('guides').addEventListener('change', function (e) { stage.classList.toggle('noguides', !e.target.checked); });
+  [twEl, thEl].forEach(function (el) { el.addEventListener('input', schedule); });
+  window.addEventListener('resize', updateCrisp);
+
+  // Dropping a file outside a slot should not make the browser navigate to it.
+  ['dragover', 'drop'].forEach(function (ev) {
+    window.addEventListener(ev, function (e) { if (!e.target.closest || !e.target.closest('.slot')) { e.preventDefault(); } });
+  });
+
+  /* ---------- start ---------- */
+  buildSlots();
+  buildChips();
+  Promise.all([
+    makeSample('sample-red.png', 64, '#c82828', '#781414', 8),
+    makeSample('sample-green.png', 128, '#3cb446', '#1e6e28', 16),
+    makeSample('sample-blue.png', 32, '#325ad2', '#192d82', 4),
+    makeSample('sample-yellow.png', 96, '#e6c832', '#a08214', 12)
+  ]).then(function (samples) {
+    samples.forEach(function (s, i) { slots[i] = s; renderSlot(i); });
+    render();
+  });
+})();
+</script>
+</body>
+</html>
